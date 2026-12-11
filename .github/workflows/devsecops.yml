@@ -1,0 +1,90 @@
+name: Student API DevSecOps
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-scan-publish:
+    runs-on: ubuntu-latest
+
+    env:
+      AWS_REGION: ap-southeast-2
+      IMAGE: 149471546246.dkr.ecr.ap-southeast-2.amazonaws.com/student-api:${{ github.sha }}
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: studentdb
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: student_test_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d studentdb"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 17
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: zulu
+          java-version: '17'
+          cache: maven
+
+      - name: Build and test
+        env:
+          DB_PASS: student_test_only
+        run: mvn -B clean verify
+
+      - name: Set up Java 21 for Sonar analysis
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9
+        with:
+          distribution: zulu
+          java-version: '21'
+
+      - name: Run Sonar analysis and wait for Quality Gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          mvn -B org.sonarsource.scanner.maven:sonar-maven-plugin:sonar \
+            -Dsonar.host.url=https://sonarcloud.io \
+            -Dsonar.organization=chanuhasintha \
+            -Dsonar.projectKey=ChanuHasintha_EEI6369-Lab03-student-api \
+            -Dsonar.qualitygate.wait=true
+
+      - name: Build Docker image
+        run: docker build --tag "$IMAGE" .
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}
+          format: table
+          scanners: vuln
+          severity: CRITICAL
+          exit-code: '1'
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push image to Amazon ECR
+        run: docker push "$IMAGE"
